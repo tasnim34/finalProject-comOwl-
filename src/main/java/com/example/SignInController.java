@@ -33,7 +33,18 @@ public class SignInController {
             return;
         }
 
-        if (response.startsWith("LOGIN_SUCCESS")) {
+        if (response.startsWith("LOGIN_LOCKED")) {
+    String[] parts = response.split("\\|", 2);
+    showError("🔒 " + (parts.length > 1 ? parts[1] : "Account temporarily locked."));
+    signInButton.setDisable(true);
+    new Thread(() -> {
+        try { Thread.sleep(5000); } catch (InterruptedException ignored) {}
+        javafx.application.Platform.runLater(() -> signInButton.setDisable(false));
+    }).start();
+    return;
+}
+
+if (response.startsWith("LOGIN_SUCCESS")) {
             String[] parts    = response.split("\\|", 2);
             String firstName  = (parts.length > 1 && !parts[1].isBlank()) ? parts[1] : email;
 
@@ -70,10 +81,9 @@ public class SignInController {
             }
 
         } else if (response.startsWith("LOGIN_FAILED")) {
-            String[] parts = response.split("\\|", 2);
-            showError(parts.length > 1 && !parts[1].isBlank()
-                    ? parts[1] : "Invalid email or password.");
-        } else {
+    String[] parts = response.split("\\|", 2);
+    String hint = parts.length > 1 && !parts[1].isBlank() ? parts[1] : "";
+    showError(hint.isBlank() ? "Invalid email or password." : "Incorrect password. " + hint);
             showError("Invalid email or password.");
         }
     }

@@ -10,9 +10,14 @@ import java.io.PrintWriter;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.net.Socket;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientHandler implements Runnable {
     private final Socket clientSocket;
+    private static final int    MAX_ATTEMPTS = 3;
+private static final long   LOCKOUT_MS   = 10 * 60 * 1000L;
+private static final ConcurrentHashMap<String, Integer> failedAttempts = new ConcurrentHashMap<>();
+private static final ConcurrentHashMap<String, Long>    lockoutUntil   = new ConcurrentHashMap<>();
     private final AuthenticationService authService;
     private String persistentEmail = null;
     private static String normEmail(String email) {
@@ -79,15 +84,35 @@ public class ClientHandler implements Runnable {
                         : "SIGNUP_FAILED|Email already exists or passwords don't match";
 
             } else if (parts[0].equalsIgnoreCase("LOGIN")) {
-                String[] loginParts = command.split("\\|", 3);
-                if (loginParts.length < 3) return "LOGIN_FAILED";
-                User user = authService.login(loginParts[1], loginParts[2]);
+    String[] loginParts = command.split("\\|", 3);
+    if (loginParts.length < 3) return "LOGIN_FAILED";
+    final String loginEmail = normEmail(loginParts[1]);
 
-                return (user != null)
-                        ? "LOGIN_SUCCESS|" + user.getFirstName()
-                        : "LOGIN_FAILED";
+    Long until = lockoutUntil.get(loginEmail);
+    if (until != null && System.currentTimeMillis() < until) {
+        long remaining = (until - System.currentTimeMillis()) / 1000;
+        long mins = remaining / 60, secs = remaining % 60;
+        String timeLeft = mins > 0 ? mins + " min " + secs + "s" : secs + "s";
+        return "LOGIN_LOCKED|Too many failed attempts. Try again in " + timeLeft + ".";
+    }
 
-            } else if (parts[0].equalsIgnoreCase("FORGOT_QUESTION")) {
+    User user = authService.login(loginParts[1], loginParts[2]);
+    if (user != null) {
+        failedAttempts.remove(loginEmail);
+        lockoutUntil.remove(loginEmail);
+        return "LOGIN_SUCCESS|" + user.getFirstName();
+    } else {
+        int attempts = failedAttempts.merge(loginEmail, 1, Integer::sum);
+        int left = MAX_ATTEMPTS - attempts;
+        if (attempts >= MAX_ATTEMPTS) {
+            lockoutUntil.put(loginEmail, System.currentTimeMillis() + LOCKOUT_MS);
+            failedAttempts.put(loginEmail, 0);
+            return "LOGIN_LOCKED|Too many failed attempts. Account locked for 10 minutes.";
+        }
+    
+        return "LOGIN_FAILED|" + left + " attempt" + (left == 1 ? "" : "s") + " remaining before lockout.";
+    } 
+}else if (parts[0].equalsIgnoreCase("FORGOT_QUESTION")) {
 
                 String question = authService.getRecoveryQuestion(parts[1]);
 
@@ -468,11 +493,13 @@ public class ClientHandler implements Runnable {
                 VideoSessionManager.remove(videoId);
                 return "VIDEO_REJECT_OK";
             }
+        
 
         } catch (Exception e) {
             e.printStackTrace();
         }
 
         return "UNKNOWN_COMMAND";
-    }
+    
+}
 }
